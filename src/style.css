@@ -280,7 +280,7 @@ kbd { font: inherit; }
   .sidebar-trigger { top: 15px; }
   .header-actions .btn:not(.primary) span { display: none; }
   .logo span { display: none; }
-  .logo svg { width: 29px; height: 29px; }
+  .logo img { width: 29px; height: 29px; }
   .doc-menu { left: -42px; }
   .shortcuts { grid-template-columns: 1fr; }
   .template-list { grid-template-columns: 1fr 1fr; gap: 10px; }

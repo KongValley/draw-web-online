@@ -31,15 +31,11 @@ export function MenuItem({ icon: Icon, label, action, hint, disabled }: {
     <Icon size={17} />{label}{hint && <small>{hint}</small>}
   </button>
 }
+const logoUrl = new URL('./flowkit.svg', import.meta.url).href
+
 export function Logo() {
-  return <div className="logo" aria-label="FlowKit">
-    <svg viewBox="0 0 32 32" width="32" height="32" fill="white">
-      <rect width="32" height="32" rx="9" fill="#3465f5" />
-      <path fill="none" stroke="white" strokeWidth="2.5" d="M9 8v16m0-7h8q5 0 5-7" />
-      <rect x="5" y="5" width="9" height="8" rx="2.3" />
-      <rect x="18" y="5" width="9" height="8" rx="2.3" />
-      <rect x="5" y="20" width="9" height="8" rx="2.3" />
-    </svg>
+  return <div className="logo" role="img" aria-label="FlowKit">
+    <img src={logoUrl} width="34" height="34" alt="" />
     <span>FlowKit</span>
   </div>
 }
