@@ -9,14 +9,16 @@ export type Size = { width: number; height: number }
 export type View = Point & { zoom: number }
 export const sides = ['top', 'right', 'bottom', 'left'] as const
 export type Side = typeof sides[number]
-export type Route = 'elbow' | 'line' | 'curve'
+export type Route = 'elbow' | 'line' | 'curve' | 'arc'
 export type Port = { node: string; side: Side }
+export type Endpoint = Port | Point
 export type FlowEdge = {
   id: string
-  from: Port
-  to: Port
+  from: Endpoint
+  to: Endpoint
   label: string
   route: Route
+  bend?: number
   color: Color
   dashed: boolean
   arrow: boolean
@@ -83,8 +85,8 @@ export type FlowNode = Size & Point & {
 }
 export type Diagram = { nodes: FlowNode[]; edges: FlowEdge[] }
 export type Sheet = Diagram & { name: string; id: string }
-export type Selection = { nodes: string[]; edge?: string }
-export const none: Selection = { nodes: [] }
+export type Selection = { nodes: string[]; edges: string[] }
+export const none: Selection = { nodes: [], edges: [] }
 export const empty: Diagram = { nodes: [], edges: [] }
 export const uid = () => 'f' + Math.random().toString(36).slice(2) + Date.now().toString(36)
 
@@ -92,8 +94,8 @@ export function makeNode(type: NodeType, x: number, y: number, label = library[t
   const { width, height, color } = library[type]
   return { id: uid(), type, x, y, label, width, height, color, fontSize: 16, bold: false }
 }
-export function makeEdge(from: Port, to: Port, label = ''): FlowEdge {
-  return { id: uid(), from, to, label, route: 'elbow', color: 'gray', dashed: false, arrow: true }
+export function makeEdge(from: Endpoint, to: Endpoint, label = '', route: Route = 'elbow'): FlowEdge {
+  return { id: uid(), from, to, label, route, color: 'gray', dashed: false, arrow: 'node' in to }
 }
 
 function template(name: string, nodes: FlowNode[], links: [number, number, Side?, Side?, string?][]): Sheet {
@@ -130,11 +132,22 @@ export const templates = [
   ], [[0, 1], [1, 2], [2, 3, 'bottom', 'top', '是'], [3, 4], [2, 5, 'right', 'left', '否'], [5, 1, 'top', 'right']]),
 ]
 
-export function copySelection(graph: Diagram, ids: string[], offset: Point): Diagram {
-  const map = new Map(ids.map(id => [id, uid()]))
-  const nodes = graph.nodes.filter(n => map.has(n.id)).map(n => ({ ...n, id: map.get(n.id)!, x: n.x + offset.x, y: n.y + offset.y }))
-  const edges = graph.edges.filter(e => map.has(e.from.node) && map.has(e.to.node)).map(e => ({
-    ...e, id: uid(), from: { ...e.from, node: map.get(e.from.node)! }, to: { ...e.to, node: map.get(e.to.node)! },
+export function translate(point: Point, offset: Point): Point {
+  return { x: point.x + offset.x, y: point.y + offset.y }
+}
+
+export function selectAll(graph: Diagram): Selection {
+  return { nodes: graph.nodes.map(n => n.id), edges: graph.edges.map(e => e.id) }
+}
+
+export function copyDiagram(graph: Diagram, offset: Point): Diagram {
+  const map = new Map(graph.nodes.map(n => [n.id, uid()]))
+  const nodes = graph.nodes.map(n => ({ ...n, id: map.get(n.id)!, ...translate(n, offset) }))
+  function copyEndpoint(end: Endpoint): Endpoint {
+    return 'node' in end ? { ...end, node: map.get(end.node)! } : translate(end, offset)
+  }
+  const edges = graph.edges.map(e => ({
+    ...e, id: uid(), from: copyEndpoint(e.from), to: copyEndpoint(e.to),
   }))
   return { nodes, edges }
 }

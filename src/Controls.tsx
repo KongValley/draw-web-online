@@ -1,16 +1,17 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { forwardRef, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown, ArrowRight, ArrowRightLeft, Bold, Check, ChevronDown, ChevronUp, CircleHelp, Copy, CornerDownRight,
   FileImage, FileJson, FilePlus2, FileUp, Grid2X2, Hand, Keyboard, Minus, MousePointer2,
   PanelLeftClose, PanelLeftOpen, PencilLine, Plus, Redo2, Route, Scan, Search, Shapes, StickyNote,
   Trash2, Type, Undo2, Workflow, X, Spline, MoveUpRight, AlignHorizontalJustifyCenter, AlignVerticalJustifyCenter,
-  type LucideIcon,
+  type LucideIcon, type LucideProps,
 } from 'lucide-react'
 import { Artwork, ShapeBody } from './Drawing'
+import { defaultBend } from './arc'
 import { bounds } from './geometry'
 import { colors, library, templates, type NodeType, type Sheet, type Color, type Point, type FlowNode, type FlowEdge } from './model'
 
-export type Tool = 'select' | 'hand' | 'connect' | NodeType
+export type Tool = 'select' | 'hand' | 'connect' | 'arc' | NodeType
 export type Menu = 'document' | 'export' | 'layout' | 'shape' | 'zoom' | null
 export type Dialog = 'templates' | 'shortcuts' | null
 export type Popup = { menu: Menu; toggle: (name: Menu) => void }
@@ -56,6 +57,14 @@ export function ShapeIcon({ type, compact = false }: { type: NodeType; compact?:
       stroke="currentColor" strokeWidth={compact ? 2.75 : 1.55} />
   </svg>
 }
+const ArcIcon: LucideIcon = forwardRef<SVGSVGElement, Omit<LucideProps, 'ref'>>(function ArcIcon({ size = 24, ...props }, ref) {
+  return <svg ref={ref} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85"
+    strokeLinecap="round" strokeLinejoin="round" className="lucide arc-icon" aria-hidden="true" {...props}>
+    <path d="M4 18.5C4.8 5.5 19.2 5.5 20 18.5" />
+    <circle cx="4" cy="18.5" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="20" cy="18.5" r="1.5" fill="currentColor" stroke="none" />
+  </svg>
+})
 export function Sidebar({ hidden, collapse, openHelp, add, dragStart, tool }: {
   hidden: boolean; collapse: () => void; openHelp: () => void; add: (type: NodeType) => void; tool: Tool
   dragStart: (e: React.DragEvent, type: NodeType) => void
@@ -125,6 +134,7 @@ export function Toolbar({ tool, setTool, canUndo, canRedo, undo, redo, layout, m
         aria-label={library[type].name} onClick={() => pick(type)}><ShapeIcon type={type} /></button>)}</div>}
     </div>
     <IconButton icon={CornerDownRight} active={tool === 'connect'} action={() => setTool('connect')} label="连接线 (L)" />
+    <IconButton icon={ArcIcon} active={tool === 'arc'} action={() => setTool('arc')} label="弧线 (A)" />
     <IconButton icon={Type} active={tool === 'text'} action={() => setTool('text')} label="文本 (T)" />
     <IconButton icon={StickyNote} active={tool === 'note'} action={() => setTool('note')} label="便签 (N)" />
     <Divider />
@@ -186,8 +196,8 @@ export function DocumentMenu({ sheet, sheets, create, pick, rename, remove, dupl
     </div>)}</div>
   </div>
 }
-export function ContextTools({ position, node, edge, multiple, paint, updateNode, updateEdge, edit, duplicate, remove, align }: {
-  position: Point; node?: FlowNode; edge?: FlowEdge; multiple: boolean; paint: (c: Color) => void
+export function ContextTools({ position, node, edge, multiple, canAlign, color, paint, updateNode, updateEdge, edit, duplicate, remove, align }: {
+  position: Point; node?: FlowNode; edge?: FlowEdge; multiple: boolean; canAlign: boolean; color: Color; paint: (c: Color) => void
   updateNode: (value: Partial<FlowNode>) => void; updateEdge: (value: Partial<FlowEdge>) => void; edit: () => void
   duplicate: () => void; remove: () => void; align: (axis: 'x' | 'y') => void
 }) {
@@ -198,7 +208,11 @@ export function ContextTools({ position, node, edge, multiple, paint, updateNode
     window.addEventListener('pointerdown', close)
     return () => window.removeEventListener('pointerdown', close)
   }, [])
-  const color = node?.color ?? edge?.color ?? 'gray'
+  const reverseEdge = () => {
+    if (!edge) return
+    const bend = edge.route === 'arc' || edge.bend !== undefined ? -(edge.bend ?? defaultBend) : undefined
+    updateEdge({ from: edge.to, to: edge.from, bend })
+  }
   return <div className="context-tools float" style={{ left: position.x, top: position.y }} onPointerDown={e => e.stopPropagation()}>
     <div ref={ref} className="popup-anchor">
       <button title="颜色" aria-label="颜色" onClick={() => setOpen(!open)} className="color-button">
@@ -218,7 +232,7 @@ export function ContextTools({ position, node, edge, multiple, paint, updateNode
       </select>
       <IconButton icon={Bold} label="加粗" active={node.bold} action={() => updateNode({ bold: !node.bold })} />
     </>}
-    {multiple && <>
+    {canAlign && <>
       <Divider />
       <IconButton icon={AlignHorizontalJustifyCenter} label="水平居中对齐" action={() => align('x')} />
       <IconButton icon={AlignVerticalJustifyCenter} label="垂直居中对齐" action={() => align('y')} />
@@ -227,13 +241,14 @@ export function ContextTools({ position, node, edge, multiple, paint, updateNode
       <IconButton icon={Route} label="折线" active={edge.route === 'elbow'} action={() => updateEdge({ route: 'elbow' })} />
       <IconButton icon={MoveUpRight} label="直线" active={edge.route === 'line'} action={() => updateEdge({ route: 'line' })} />
       <IconButton icon={Spline} label="曲线" active={edge.route === 'curve'} action={() => updateEdge({ route: 'curve' })} />
+      <IconButton icon={ArcIcon} label="弧线" active={edge.route === 'arc'} action={() => updateEdge({ route: 'arc' })} />
       <button className={'icon-button ' + (edge.dashed ? 'active' : '')} onClick={() => updateEdge({ dashed: !edge.dashed })} aria-label="虚线" title="虚线">
         <svg width="18" height="14"><path d="M0 7H18" stroke="currentColor" strokeWidth="2" strokeDasharray="4 3" /></svg>
       </button>
       <IconButton icon={ArrowRight} label="箭头" active={edge.arrow} action={() => updateEdge({ arrow: !edge.arrow })} />
-      <IconButton icon={ArrowRightLeft} label="反转方向" action={() => updateEdge({ from: edge.to, to: edge.from })} />
+      <IconButton icon={ArrowRightLeft} label="反转方向" action={reverseEdge} />
     </>}
-    <Divider />
+    {(node || edge) && <Divider />}
     {!multiple && <IconButton icon={PencilLine} label="编辑文字" action={edit} />}
     {!edge && <IconButton icon={Copy} label="创建副本 (Ctrl+D)" action={duplicate} />}
     <IconButton icon={Trash2} label="删除 (Delete)" className="danger" action={remove} />
@@ -241,7 +256,7 @@ export function ContextTools({ position, node, edge, multiple, paint, updateNode
 }
 
 const shortcuts = [
-  ['选择 / 框选', 'V'], ['移动画布', 'H / 按住空格拖动'], ['绘制图形', 'R'], ['连接节点', 'L / 拖动节点圆点'],
+  ['选择 / 框选', 'V'], ['移动画布', 'H / 按住空格拖动'], ['绘制图形', 'R'], ['连接节点', 'L / 拖动节点圆点'], ['绘制弧线', 'A'],
   ['添加文本 / 便签', 'T / N'], ['编辑文字', '双击 / Enter'], ['换行', 'Shift + Enter'], ['多选', 'Shift + 单击'],
   ['撤销 / 重做', 'Ctrl + Z / Ctrl + Y'], ['复制 / 粘贴', 'Ctrl + C / Ctrl + V'], ['创建副本', 'Ctrl + D'], ['全选', 'Ctrl + A'],
   ['删除', 'Delete'], ['移动选中节点', '方向键'], ['放大 / 缩小', '滚轮 / + / -'], ['适应画布', 'F'],

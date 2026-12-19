@@ -130,7 +130,7 @@ function App() {
           <button className="btn primary" onClick={() => toggle('export')} aria-label="导出" title="导出">
             <Download size={17} /><span>导出</span><ChevronDown size={14} />
           </button>
-          {menu === 'export' && <ExportMenu run={runExport} blank={!sheet.nodes.length} />}
+          {menu === 'export' && <ExportMenu run={runExport} blank={!sheet.nodes.length && !sheet.edges.length} />}
         </div>
       </div>
     </header>

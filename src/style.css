@@ -194,6 +194,7 @@ kbd { font: inherit; }
 .context-tools select { height: 30px; font-size: 13px; border-radius: 5px; background: none; border: 1px solid #e2e7ef; padding-left: 4px; }
 .color-button { gap: 5px; padding: 6px; }
 .color-button span { display: block; width: 20px; height: 20px; border: 2px solid; border-radius: 50%; }
+.arc-icon { stroke-width: 1.95; }
 .menu.swatches { min-width: 0; width: max-content; left: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 10px; }
 .swatches button { width: 26px; height: 26px; border: 1.5px solid; border-radius: 50%; }
 .swatches button:hover { transform: scale(1.12); }
@@ -296,8 +297,8 @@ kbd { font: inherit; }
   .doc-title svg { width: 13px; }
   .save-state { display: none; }
   .save-state.warning { display: flex; font-size: 10px; max-width: 75px; margin-left: 2px; }
-  .toolbar { left: auto; right: 8px; transform: none; padding: 3px; height: 43px; width: calc(100% - 62px); max-width: 425px; justify-content: space-evenly; }
-  .toolbar .icon-button, .toolbar .tool-shape .icon-button { width: clamp(24px, 7.2vw, 34px); height: 32px; }
+  .toolbar { left: auto; right: 8px; transform: none; padding: 3px; height: 43px; width: calc(100% - 60px); max-width: 425px; justify-content: space-evenly; }
+  .toolbar .icon-button, .toolbar .tool-shape .icon-button { width: clamp(22px, 6.8vw, 34px); height: 32px; }
   .toolbar .tool-shape .icon-button svg { width: 22px; }
   .toolbar .dropdown-arrow, .toolbar .dropdown-arrow svg { width: 11px; }
   .toolbar .divider { margin: 0 2px; height: 16px; }
@@ -312,6 +313,9 @@ kbd { font: inherit; }
   .zoom-bar { left: 10px; }
   .empty-canvas { width: 80%; font-size: 13px; }
   .toast { width: max-content; max-width: 94%; bottom: 76px; }
+}
+@media (max-width: 330px) {
+  .context-tools .icon-button { width: 26px; }
 }
 @media (max-height: 560px) {
   .toolbar, .sidebar-trigger { top: 8px; }

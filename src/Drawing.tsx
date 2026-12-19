@@ -1,50 +1,58 @@
 import { memo, type SVGProps } from 'react'
-import { anchor, route } from './geometry'
-import { colors, library, sides, type FlowNode, type FlowEdge, type Shape, type Diagram, type Selection } from './model'
+import { anchor, endpointPoint, route } from './geometry'
+import { colors, library, sides, type FlowNode, type FlowEdge, type Point, type Shape, type Diagram, type Selection } from './model'
 
-export function ShapeBody({ shape, w, h, ...props }: { shape: Shape; w: number; h: number } & SVGProps<SVGGElement>) {
+// Rendering and arrow placement use the same outline, including curved edges.
+function outline(shape: Shape, w: number, h: number) {
   const x = w / 2
   const y = h / 2
   const cut = Math.min(w * 0.14, h * 0.42)
   const rim = Math.min(h * 0.13, w * 0.16)
   const fold = Math.min(w, h) * 0.2
-  const round = shape === 'pill' ? y : shape === 'rounded' ? Math.min(12, h * 0.22) : Math.min(3, h * 0.04)
-  function shapeBody() {
-    switch (shape) {
-      case 'text': return <rect x={-x} y={-y} width={w} height={h} fill="transparent" stroke="none" />
-      case 'ellipse': return <ellipse rx={x} ry={y} />
-      case 'diamond': {
-        const rx = w * 0.043
-        const ry = h * 0.043
-        return <path d={
-          'M' + [-rx, -y + ry] + ' Q0,' + (-y - 1) + ' ' + [rx, -y + ry] +
-          ' L' + [x - rx, -ry] + ' Q' + [x + 1, 0] + ' ' + [x - rx, ry] +
-          ' L' + [rx, y - ry] + ' Q0,' + (y + 1) + ' ' + [-rx, y - ry] +
-          ' L' + [-x + rx, ry] + ' Q' + [-x - 1, 0] + ' ' + [-x + rx, -ry] + ' Z'
-        } />
-      }
-      case 'data': return <polygon points={[-x + w * 0.14, -y, x, -y, x - w * 0.14, y, -x, y].join(' ')} />
-      case 'hexagon': return <polygon points={[-x + cut, -y, x - cut, -y, x, 0, x - cut, y, -x + cut, y, -x, 0].join(' ')} />
-      case 'cylinder': return <>
-        <path d={'M' + [-x, -y + rim] + ' A' + [x, rim, 0, 0, 1, x, -y + rim] + ' V' + (y - rim) + ' A' + [x, rim, 0, 0, 1, -x, y - rim] + ' Z'} />
-        <path d={'M' + [-x, -y + rim] + ' A' + [x, rim, 0, 0, 0, x, -y + rim]} fill="none" />
-      </>
-      case 'document': return <path d={'M' + [-x, -y] + ' H' + x + ' V' + (y * 0.82) + ' C' + [0, y * 0.2, 0, y * 1.44, -x, y * 0.82] + ' Z'} />
-      case 'process': return <>
-        <rect x={-x} y={-y} width={w} height={h} rx={round} />
-        <path d={'M' + [-x * 0.73, -y] + ' v' + h + ' M' + [x * 0.73, -y] + ' v' + h} />
-      </>
-      case 'note': return <>
-        <path d={'M' + [-x, -y] + ' H' + x + ' V' + (y - fold) + ' l' + [-fold, fold] + ' H' + (-x) + ' Z'} />
-        <path d={'M' + [x - fold, y] + ' v' + (-fold) + ' h' + fold} fill="none" />
-      </>
-      default: return <rect x={-x} y={-y} width={w} height={h} rx={round} />
+  switch (shape) {
+    case 'ellipse': return 'M' + [-x, 0] + ' A' + [x, y, 0, 1, 1, x, 0] + ' A' + [x, y, 0, 1, 1, -x, 0] + ' Z'
+    case 'diamond': {
+      const rx = w * 0.043
+      const ry = h * 0.043
+      return 'M' + [-rx, -y + ry] + ' Q0,' + (-y - 1) + ' ' + [rx, -y + ry] +
+        ' L' + [x - rx, -ry] + ' Q' + [x + 1, 0] + ' ' + [x - rx, ry] +
+        ' L' + [rx, y - ry] + ' Q0,' + (y + 1) + ' ' + [-rx, y - ry] +
+        ' L' + [-x + rx, ry] + ' Q' + [-x - 1, 0] + ' ' + [-x + rx, -ry] + ' Z'
+    }
+    case 'data': return 'M' + [-x + w * 0.14, -y, x, -y, x - w * 0.14, y, -x, y] + ' Z'
+    case 'hexagon': return 'M' + [-x + cut, -y, x - cut, -y, x, 0, x - cut, y, -x + cut, y, -x, 0] + ' Z'
+    case 'cylinder': return 'M' + [-x, -y + rim] + ' A' + [x, rim, 0, 0, 1, x, -y + rim] + ' V' + (y - rim) + ' A' + [x, rim, 0, 0, 1, -x, y - rim] + ' Z'
+    case 'document': return 'M' + [-x, -y] + ' H' + x + ' V' + (y * 0.82) + ' C' + [0, y * 0.2, 0, y * 1.44, -x, y * 0.82] + ' Z'
+    case 'note': return 'M' + [-x, -y] + ' H' + x + ' V' + (y - fold) + ' l' + [-fold, fold] + ' H' + (-x) + ' Z'
+    default: {
+      const r = shape === 'pill' ? Math.min(x, y) : shape === 'rounded' ? Math.min(12, h * 0.22) : Math.min(3, h * 0.04)
+      const corner = ' a' + [r, r, 0, 0, 1] + ' '
+      return 'M' + [-x + r, -y] + ' H' + (x - r) + corner + [r, r] + ' V' + (y - r) + corner + [-r, r] +
+        ' H' + (-x + r) + corner + [-r, -r] + ' V' + (-y + r) + corner + [r, -r] + ' Z'
     }
   }
-  return <g strokeLinejoin="round" {...props}>{shapeBody()}</g>
+}
+
+export function ShapeBody({ shape, w, h, ...props }: { shape: Shape; w: number; h: number } & SVGProps<SVGGElement>) {
+  const x = w / 2
+  const y = h / 2
+  const rim = Math.min(h * 0.13, w * 0.16)
+  const fold = Math.min(w, h) * 0.2
+  return <g strokeLinejoin="round" {...props}>
+    {shape === 'text' ? <rect x={-x} y={-y} width={w} height={h} fill="transparent" stroke="none" /> : <path d={outline(shape, w, h)} />}
+    {shape === 'cylinder' && <path d={'M' + [-x, -y + rim] + ' A' + [x, rim, 0, 0, 0, x, -y + rim]} fill="none" />}
+    {shape === 'process' && <path d={'M' + [-x * 0.73, -y] + ' v' + h + ' M' + [x * 0.73, -y] + ' v' + h} />}
+    {shape === 'note' && <path d={'M' + [x - fold, y] + ' v' + (-fold) + ' h' + fold} fill="none" />}
+  </g>
 }
 
 const measure = document.createElement('canvas').getContext('2d')!
+const outlines = new WeakMap<FlowNode, Path2D>()
+function nodeHitTest(node: FlowNode) {
+  const boundary = outlines.get(node) ?? new Path2D(outline(library[node.type].shape, node.width, node.height))
+  outlines.set(node, boundary)
+  return (p: Point) => measure.isPointInPath(boundary, p.x - node.x, p.y - node.y)
+}
 const font = '"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif'
 function wrap(text: string, width: number, fontSize: number, weight: number) {
   measure.font = weight + ' ' + fontSize + 'px ' + font
@@ -98,14 +106,20 @@ export const NodeBody = memo(function NodeBody({ node, editing = false }: { node
   </>
 })
 
-export const EdgeBody = memo(function EdgeBody({ edge, source, target, selected = false, editing = false, interactive = true }: {
-  edge: FlowEdge; source: FlowNode; target: FlowNode; selected?: boolean; editing?: boolean; interactive?: boolean
+export function edgeTextLayout(label: string) {
+  const text = wrap(label, 175, 14, 500)
+  return { ...text, height: text.lines.length * 20 + 4 }
+}
+
+export const EdgeBody = memo(function EdgeBody({ edge, source, target, targetNode, selected = false, editing = false, interactive = true }: {
+  edge: FlowEdge; source: Point; target: Point; targetNode?: FlowNode; selected?: boolean; editing?: boolean; interactive?: boolean
 }) {
-  const { path, label, before, tip } = route(edge, source, target)
+  const hit = edge.route === 'arc' && edge.arrow && targetNode ? nodeHitTest(targetNode) : undefined
+  const { path, label, before, tip } = route(edge, source, target, hit)
   const color = edge.color === 'gray' ? '#78869e' : colors[edge.color].accent
   const angle = Math.atan2(tip.y - before.y, tip.x - before.x) * 180 / Math.PI
-  const text = wrap(edge.label, 175, 14, 500)
-  const height = text.lines.length * 20 + 4
+  const text = edgeTextLayout(edge.label)
+  const height = text.height
   return <g data-edge={edge.id} className={interactive ? 'edge' : ''} data-selected={selected || undefined}>
     {interactive && <path d={path} stroke="transparent" fill="none" strokeWidth={16} vectorEffect="non-scaling-stroke" />}
     <path d={path} stroke={color} strokeWidth={1.8} strokeDasharray={edge.dashed ? '6 5' : undefined} fill="none" />
@@ -122,8 +136,9 @@ export const EdgeBody = memo(function EdgeBody({ edge, source, target, selected 
 export function Artwork({ graph, selection, editing }: { graph: Diagram; selection?: Selection; editing?: string }) {
   const nodes = new Map(graph.nodes.map(n => [n.id, n]))
   return <>
-    {graph.edges.map(edge => <EdgeBody key={edge.id} edge={edge} source={nodes.get(edge.from.node)!} target={nodes.get(edge.to.node)!}
-      interactive={!!selection} editing={editing === edge.id} selected={edge.id === selection?.edge} />)}
+    {graph.edges.map(edge => <EdgeBody key={edge.id} edge={edge} source={endpointPoint(edge.from, nodes)} target={endpointPoint(edge.to, nodes)}
+      targetNode={'node' in edge.to ? nodes.get(edge.to.node) : undefined}
+      interactive={!!selection} editing={editing === edge.id} selected={selection?.edges.includes(edge.id)} />)}
     {graph.nodes.map(node => <g key={node.id} data-node={node.id} className={selection ? 'node' : ''} transform={'translate(' + node.x + ' ' + node.y + ')'}>
       <NodeBody node={node} editing={editing === node.id} />
     </g>)}

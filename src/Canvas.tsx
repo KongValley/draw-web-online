@@ -1,22 +1,27 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointer, type DragEvent } from 'react'
 import { CircleHelp, Map as MapIcon, X } from 'lucide-react'
-import { Artwork, Handles, withTextSize } from './Drawing'
+import { Artwork, Handles, edgeTextLayout, withTextSize } from './Drawing'
+import { arcBend, arcGeometry } from './arc'
 import { ContextTools, IconButton, Toolbar, ZoomBar, type Popup, type Tool } from './Controls'
 import {
-  anchor, arrange, bounds, center, clamp, contains, destination, distance, facing, fit, origin, route, screen, world,
+  anchor, arrange, bounds, center, clamp, contains, destination, diagramBounds, distance, endpointPoint, facing, fit, origin, route, screen, world,
+  pasteOffset, sameConnection, selectedDiagram,
 } from './geometry'
 import {
-  colors, copySelection, library, makeEdge, makeNode, none,
-  type Diagram, type FlowEdge, type FlowNode, type NodeType, type Point, type Port, type Selection, type Side, type Size, type View,
+  colors, copyDiagram, library, makeEdge, makeNode, none, selectAll, translate,
+  type Diagram, type Endpoint, type FlowEdge, type FlowNode, type NodeType, type Point, type Port, type Selection, type Side, type Size, type View,
 } from './model'
 
 type Connection = { node: string; side?: Side }
 type Gesture =
   | { type: 'pan'; initial: View }
-  | { type: 'move'; ids: string[] }
+  | { type: 'move'; selection: Selection }
   | { type: 'connect'; from: Connection; endpoint?: 'from' | 'to' }
+  | { type: 'arc'; source?: FlowNode; side?: Side }
+  | { type: 'endpoint'; edge: FlowEdge; end: 'from' | 'to' }
+  | { type: 'bend'; edge: FlowEdge }
   | { type: 'resize'; node: FlowNode; corner: Point }
-  | { type: 'box'; existing: string[] }
+  | { type: 'box'; existing: Selection }
   | { type: 'draw'; node: FlowNode }
 
 type Drag = Gesture & { start: Point; pointer: number }
@@ -49,8 +54,37 @@ function snap(nodes: FlowNode[], selected: string[], delta: Point, zoom: number)
   }
   return { result, guides }
 }
-function moveNodes(graph: Diagram, ids: string[], delta: Point) {
-  return { ...graph, nodes: graph.nodes.map(n => ids.includes(n.id) ? { ...n, x: n.x + delta.x, y: n.y + delta.y } : n) }
+function moveSelection(graph: Diagram, selection: Selection, delta: Point): Diagram {
+  const shift = (end: Endpoint) => 'node' in end ? end : translate(end, delta)
+  return {
+    nodes: graph.nodes.map(n => selection.nodes.includes(n.id) ? { ...n, ...translate(n, delta) } : n),
+    edges: graph.edges.map(e => selection.edges.includes(e.id) ? { ...e, from: shift(e.from), to: shift(e.to) } : e),
+  }
+}
+function boxEdges(surface: SVGSVGElement, start: Point, end: Point) {
+  const rect = surface.createSVGRect()
+  rect.x = Math.min(start.x, end.x)
+  rect.y = Math.min(start.y, end.y)
+  rect.width = Math.max(1, Math.abs(end.x - start.x))
+  rect.height = Math.max(1, Math.abs(end.y - start.y))
+  const ids = new Set<string>()
+  if (typeof surface.getIntersectionList !== 'function') {
+    const canvas = surface.getBoundingClientRect()
+    for (const edge of surface.querySelectorAll<SVGGElement>('[data-edge]')) {
+      const box = edge.getBoundingClientRect()
+      if (box.left <= canvas.left + rect.right && box.right >= canvas.left + rect.left &&
+          box.top <= canvas.top + rect.bottom && box.bottom >= canvas.top + rect.top) ids.add(edge.dataset.edge!)
+    }
+    return ids
+  }
+  for (const item of surface.getIntersectionList(rect, null)) {
+    const id = item.closest('[data-edge]')?.getAttribute('data-edge')
+    if (id) ids.add(id)
+  }
+  return ids
+}
+function replaceEdge(graph: Diagram, edge: FlowEdge): Diagram {
+  return { ...graph, edges: graph.edges.map(e => e.id === edge.id ? edge : e) }
 }
 function resize(node: FlowNode, corner: Point, delta: Point) {
   const width = Math.max(54, node.width + delta.x * corner.x)
@@ -61,11 +95,12 @@ function resize(node: FlowNode, corner: Point, delta: Point) {
   return changed
 }
 
-function MiniMap({ nodes, view, size, navigate }: { nodes: FlowNode[]; view: View; size: Size; navigate: (p: Point) => void }) {
+function MiniMap({ graph, view, size, navigate }: { graph: Diagram; view: View; size: Size; navigate: (p: Point) => void }) {
   const [hidden, setHidden] = useState(false)
   if (hidden) return <IconButton label="显示缩略图" icon={MapIcon} action={() => setHidden(false)} className="mini-trigger float" />
   const viewport = { ...world(origin, view), width: size.width / view.zoom, height: size.height / view.zoom }
-  const area = bounds(nodes, 48)
+  const nodes = new Map(graph.nodes.map(n => [n.id, n]))
+  const area = diagramBounds(graph, 48)
   const x = Math.min(area.x, viewport.x)
   const y = Math.min(area.y, viewport.y)
   const w = Math.max(area.x + area.width, viewport.x + viewport.width) - x
@@ -80,7 +115,11 @@ function MiniMap({ nodes, view, size, navigate }: { nodes: FlowNode[]; view: Vie
       onPointerMove={e => { if (e.buttons) go(e) }} aria-label="缩略图">
       <rect x={viewport.x * scale + map.x} y={viewport.y * scale + map.y} rx={4} width={viewport.width * scale} height={viewport.height * scale}
         fill="#f3f7ff" stroke="#b4c9fb" />
-      {nodes.map(n => <rect key={n.id} x={map.x + (n.x - n.width / 2) * scale} y={map.y + (n.y - n.height / 2) * scale}
+      <g transform={'translate(' + map.x + ' ' + map.y + ') scale(' + scale + ')'} fill="none">
+        {graph.edges.map(edge => <path key={edge.id} stroke={colors[edge.color].border} vectorEffect="non-scaling-stroke"
+          d={route(edge, endpointPoint(edge.from, nodes), endpointPoint(edge.to, nodes)).path} />)}
+      </g>
+      {graph.nodes.map(n => <rect key={n.id} x={map.x + (n.x - n.width / 2) * scale} y={map.y + (n.y - n.height / 2) * scale}
         width={n.width * scale} height={n.height * scale} rx={2} fill={colors[n.color].border} opacity={0.85} />)}
     </svg>
     <IconButton label="隐藏缩略图" icon={X} action={() => setHidden(true)} />
@@ -105,42 +144,47 @@ export function Canvas(props: Props) {
   const [space, setSpace] = useState(false)
   const touchPoints = useRef(new Map<number, Point>())
   const pinch = useRef<{ center: Point; distance: number; zoom: number } | null>(null)
-  const latestNodes = useRef(graph.nodes)
+  const latestGraph = useRef(graph)
   const fitOnResize = useRef(true)
   const refitHistory = useRef(false)
   const textBox = useRef<HTMLTextAreaElement>(null)
   const activeEdit = useRef<Edit | undefined>(undefined)
   const displayed = preview ?? graph
   const selectedNodes = displayed.nodes.filter(n => selection.nodes.includes(n.id))
-  const selectedEdge = displayed.edges.find(e => e.id === selection.edge)
+  const selectedEdges = displayed.edges.filter(e => selection.edges.includes(e.id))
+  const count = selectedNodes.length + selectedEdges.length
+  const selectedEdge = count === 1 ? selectedEdges[0] : undefined
+  const movable = selectedNodes.length > 0 || selectedEdges.some(e => !('node' in e.from) && !('node' in e.to))
   const pan = space || tool === 'hand'
   const zoom = view.zoom
   const first = selectedNodes[0]
-  const edgeSource = selectedEdge && displayed.nodes.find(n => n.id === selectedEdge.from.node)
-  const edgeTarget = selectedEdge && displayed.nodes.find(n => n.id === selectedEdge.to.node)
+  const nodes = new Map(displayed.nodes.map(n => [n.id, n]))
+  const edgeSource = selectedEdge && endpointPoint(selectedEdge.from, nodes)
+  const edgeTarget = selectedEdge && endpointPoint(selectedEdge.to, nodes)
   const edgePosition = selectedEdge && edgeSource && edgeTarget ? route(selectedEdge, edgeSource, edgeTarget).label : undefined
 
   useLayoutEffect(() => {
     let previous: Size = { width: 0, height: 0 }
-    const observer = new ResizeObserver(([entry]) => {
-      const { width, height } = entry.contentRect
-      if (!width || !height) return
+    function resizeCanvas({ width, height }: Size) {
+      if (!width || !height || (width === previous.width && height === previous.height)) return
       const next = { width, height }
       const old = previous
       previous = next
       setSize(next)
-      setView(current => fitOnResize.current ? fit(next, latestNodes.current) : {
+      setView(current => fitOnResize.current ? fit(next, latestGraph.current) : {
         ...current, x: current.x + (width - old.width) / 2, y: current.y + (height - old.height) / 2,
       })
-    })
+    }
+    resizeCanvas(wrapper.current!.getBoundingClientRect())
+    const observer = new ResizeObserver(([entry]) => resizeCanvas(entry.contentRect))
     observer.observe(wrapper.current!)
     return () => observer.disconnect()
   }, [])
   useLayoutEffect(() => {
-    latestNodes.current = graph.nodes
+    latestGraph.current = graph
     if (refitHistory.current) {
       refitHistory.current = false
-      setView(fit(size, graph.nodes))
+      setView(fit(size, graph))
     }
   }, [graph, size])
   useEffect(() => {
@@ -182,16 +226,16 @@ export function Canvas(props: Props) {
     })
     toggle(null)
   }
-  function fitAll(nodes = graph.nodes) {
+  function fitAll(diagram = graph) {
     fitOnResize.current = true
-    setView(fit(size, nodes))
+    setView(fit(size, diagram))
     toggle(null)
   }
   function layout(direction: 'LR' | 'TB') {
     const arranged = arrange(graph, direction)
     change(arranged)
     reset()
-    fitAll(arranged.nodes)
+    fitAll(arranged)
   }
   useEffect(() => {
     const element = surface.current!
@@ -213,37 +257,48 @@ export function Canvas(props: Props) {
   function updateNode(patch: Partial<FlowNode>) {
     change({ ...graph, nodes: graph.nodes.map(n => selection.nodes.includes(n.id) ? withTextSize({ ...n, ...patch }) : n) })
   }
+  function duplicateConnection(edge: FlowEdge) {
+    if (!graph.edges.some(other => edge.id !== other.id && sameConnection(edge, other))) return false
+    notify('这条连线已存在')
+    return true
+  }
   function updateEdge(patch: Partial<FlowEdge>) {
-    change({ ...graph, edges: graph.edges.map(e => e.id === selection.edge ? { ...e, ...patch } : e) })
+    if (!selectedEdge) return
+    const next = { ...selectedEdge, ...patch }
+    if ((patch.route || patch.from || patch.to || patch.bend !== undefined) && duplicateConnection(next)) return
+    change(replaceEdge(graph, next))
+  }
+  function paint(color: FlowNode['color']) {
+    change({
+      nodes: graph.nodes.map(n => selection.nodes.includes(n.id) ? { ...n, color } : n),
+      edges: graph.edges.map(e => selection.edges.includes(e.id) ? { ...e, color } : e),
+    })
   }
   function align(axis: 'x' | 'y') {
     const box = bounds(selectedNodes)
     updateNode({ [axis]: box[axis] + (axis === 'x' ? box.width : box.height) / 2 })
   }
   function remove() {
-    if (!(selection.nodes.length || selection.edge)) return
+    if (!count) return
     const ids = new Set(selection.nodes)
     change({ nodes: graph.nodes.filter(n => !ids.has(n.id)), edges: graph.edges.filter(e =>
-      e.id !== selection.edge && !ids.has(e.from.node) && !ids.has(e.to.node)) })
+      !selection.edges.includes(e.id) && !('node' in e.from && ids.has(e.from.node)) && !('node' in e.to && ids.has(e.to.node))) })
     reset()
   }
-  function paste(source: Diagram, ids = source.nodes.map(n => n.id)) {
-    if (!ids.length) return
-    let amount = 28
-    const start = source.nodes.find(n => n.id === ids[0])!
-    while (graph.nodes.some(n => n.x === start.x + amount && n.y === start.y + amount)) amount += 28
-    const added = copySelection(source, ids, { x: amount, y: amount })
-    change({ nodes: [...graph.nodes, ...added.nodes], edges: [...graph.edges, ...added.edges] })
+  function paste(source = selectedDiagram(graph, selection)) {
+    if (!source.nodes.length && !source.edges.length) return
+    const added = copyDiagram(source, pasteOffset(graph, source))
+    const next = { nodes: [...graph.nodes, ...added.nodes], edges: [...graph.edges, ...added.edges] }
+    change(next)
     setTool('select')
-    select({ nodes: added.nodes.map(n => n.id) })
-    if (!added.nodes.some(n => {
-      const p = screen(n, view)
-      return p.x > 0 && p.y > 0 && p.x < size.width && p.y < size.height
-    })) fitAll([...graph.nodes, ...added.nodes])
+    select(selectAll(added))
+    const box = diagramBounds(added)
+    const topLeft = screen(box, view)
+    if (topLeft.x > size.width || topLeft.y > size.height || topLeft.x + box.width * zoom < 0 || topLeft.y + box.height * zoom < 0) fitAll(next)
   }
   function beginEdit(item: FlowNode | FlowEdge) {
     const isNode = 'width' in item
-    select(isNode ? { nodes: [item.id] } : { nodes: [], edge: item.id })
+    select(isNode ? { nodes: [item.id], edges: [] } : { nodes: [], edges: [item.id] })
     const next = { id: item.id, value: item.label, isNode }
     activeEdit.current = next
     setEdit(next)
@@ -266,7 +321,7 @@ export function Canvas(props: Props) {
     surface.current?.focus({ preventScroll: true })
     change({ nodes: [...graph.nodes, node], edges: graph.edges })
     setTool('select')
-    select({ nodes: [node.id] })
+    select({ nodes: [node.id], edges: [] })
     if (node.type === 'text' || node.type === 'note') beginEdit(node)
   }
   props.addRef.current = (type: NodeType) => {
@@ -304,18 +359,35 @@ export function Canvas(props: Props) {
     const fixed: Port = { node: source.id, side: start.side ?? facing(source, target) }
     const dropped: Port = { node: target.id, side: side ?? destination(target, p, source) }
     const [from, to] = endpoint === 'from' ? [dropped, fixed] : [fixed, dropped]
-    if (graph.edges.some(e => e.from.node === from.node && e.from.side === from.side && e.to.node === to.node && e.to.side === to.side)) {
-      notify('这两个连接点已经相连')
-      return
-    }
     if (endpoint) return updateEdge({ from, to })
-    const edge = makeEdge(from, to)
+    addEdge(makeEdge(from, to))
+  }
+  function addEdge(edge: FlowEdge) {
+    if (duplicateConnection(edge)) return
     change({ ...graph, edges: [...graph.edges, edge] })
     setTool('select')
-    select({ nodes: [], edge: edge.id })
+    select({ nodes: [], edges: [edge.id] })
   }
   function nodeAt(p: Point, exclude?: string) {
     return graph.nodes.findLast(n => n.id !== exclude && contains(n, p, 11 / zoom))
+  }
+  function arcEnds(gesture: Extract<Drag, { type: 'arc' }>, p: Point) {
+    const { source, side } = gesture
+    if (source && contains(source, p)) return
+    const start = world(gesture.start, view)
+    const target = nodeAt(p, source?.id)
+    const from = source ? { node: source.id, side: side ?? destination(source, start, target ?? p) } : start
+    const to = target ? { node: target.id, side: destination(target, p, source ?? start) } : p
+    return { from, to }
+  }
+  function reposition(gesture: Extract<Drag, { type: 'endpoint' }>, p: Point) {
+    const { edge, end } = gesture
+    const fixed = end === 'from' ? edge.to : edge.from
+    if ('node' in fixed && contains(nodes.get(fixed.node)!, p)) return
+    const target = nodeAt(p, 'node' in fixed ? fixed.node : undefined)
+    if (target && !('node' in fixed) && contains(target, fixed)) return
+    const point = target ? { node: target.id, side: destination(target, p, endpointPoint(fixed, nodes)) } : p
+    return { ...edge, [end]: point }
   }
   function pointerDown(e: ReactPointer<SVGSVGElement>) {
     if (e.button !== 0 && e.button !== 1) return
@@ -351,7 +423,12 @@ export function Canvas(props: Props) {
       setDrag({ ...gesture, start: point, pointer: e.pointerId })
     }
     if (pan || e.button === 1) return start({ type: 'pan', initial: view })
+    if (tool === 'arc') return start({ type: 'arc', source: node, side })
+    if (selectedEdge && target.closest('[data-bend]')) return start({ type: 'bend', edge: selectedEdge })
     if (selectedEdge && (endpoint === 'from' || endpoint === 'to')) {
+      if (selectedEdge.route === 'arc' || !('node' in selectedEdge.from) || !('node' in selectedEdge.to)) {
+        return start({ type: 'endpoint', edge: selectedEdge, end: endpoint })
+      }
       const fixed = endpoint === 'from' ? selectedEdge.to : selectedEdge.from
       return start({ type: 'connect', from: fixed, endpoint })
     }
@@ -374,22 +451,24 @@ export function Canvas(props: Props) {
       return start({ type: 'resize', node, corner: { x, y } })
     }
     const multi = e.shiftKey || e.ctrlKey || e.metaKey
-    if (node) {
-      const already = selection.nodes.includes(node.id)
+    if (node || edge) {
+      const key = node ? 'nodes' : 'edges'
+      const id = node?.id ?? edge!.id
+      const already = selection[key].includes(id)
       if (multi && already) {
-        select({ nodes: selection.nodes.filter(id => id !== node.id) })
+        select({ ...selection, [key]: selection[key].filter(item => item !== id) })
         return
       }
-      const ids = already ? selection.nodes : multi ? [...selection.nodes, node.id] : [node.id]
-      select({ nodes: ids })
-      return start({ type: 'move', ids })
-    }
-    if (edge) {
-      select({ nodes: [], edge: edge.id })
+      const base = multi ? selection : none
+      const next = already ? selection : { ...base, [key]: [...base[key], id] }
+      select(next)
+      if (node || (edge && !('node' in edge.from) && !('node' in edge.to)) || (already && movable)) {
+        start({ type: 'move', selection: next })
+      }
       return
     }
     if (!multi) select(none)
-    start({ type: 'box', existing: multi ? selection.nodes : [] })
+    start({ type: 'box', existing: multi ? selection : none })
   }
   function pointerMove(e: ReactPointer<SVGSVGElement>) {
     const point = offset(e, e.currentTarget)
@@ -415,13 +494,29 @@ export function Canvas(props: Props) {
     const start = world(drag.start, view)
     const delta = { x: p.x - start.x, y: p.y - start.y }
     switch (drag.type) {
+      case 'arc':
+        setHover(nodeAt(p, drag.source?.id)?.id)
+        break
+      case 'endpoint': {
+        const edge = reposition(drag, p)
+        setPreview(edge && replaceEdge(graph, edge))
+        break
+      }
+      case 'bend': {
+        const a = endpointPoint(drag.edge.from, nodes)
+        const b = endpointPoint(drag.edge.to, nodes)
+        const mid = route(drag.edge, a, b).label
+        setPreview(replaceEdge(graph, { ...drag.edge, bend: arcBend(a, b, translate(mid, delta)) }))
+        break
+      }
       case 'pan':
         fitOnResize.current = false
         setView({ zoom, x: drag.initial.x + point.x - drag.start.x, y: drag.initial.y + point.y - drag.start.y })
         break
       case 'move': {
-        const moved = e.altKey ? { result: delta, guides: {} } : snap(graph.nodes, drag.ids, delta, zoom)
-        setPreview(moveNodes(graph, drag.ids, moved.result))
+        const ids = drag.selection.nodes
+        const moved = e.altKey || !ids.length ? { result: delta, guides: {} } : snap(graph.nodes, ids, delta, zoom)
+        setPreview(moveSelection(graph, drag.selection, moved.result))
         setGuides(moved.guides)
         break
       }
@@ -439,7 +534,11 @@ export function Canvas(props: Props) {
       case 'box': {
         const inside = graph.nodes.filter(n => Math.abs(n.x - (p.x + start.x) / 2) * 2 <= n.width + Math.abs(delta.x)
           && Math.abs(n.y - (p.y + start.y) / 2) * 2 <= n.height + Math.abs(delta.y))
-        select({ nodes: Array.from(new Set([...drag.existing, ...inside.map(n => n.id)])) })
+        const lines = boxEdges(e.currentTarget, drag.start, point)
+        select({
+          nodes: Array.from(new Set([...drag.existing.nodes, ...inside.map(n => n.id)])),
+          edges: Array.from(new Set([...drag.existing.edges, ...lines])),
+        })
         break
       }
       case 'connect': setHover(nodeAt(p, drag.from.node)?.id); break
@@ -453,7 +552,20 @@ export function Canvas(props: Props) {
     if (e.type === 'pointercancel') return
     const point = offset(e, e.currentTarget)
     const p = world(point, view)
-    if (drag.type === 'draw') add(preview?.nodes.at(-1) ?? drag.node)
+    if (drag.type === 'arc') {
+      if (distance(point, drag.start) < 5) return
+      const ends = arcEnds(drag, p)
+      if (!ends) return
+      const { from, to } = ends
+      if (distance(endpointPoint(from, nodes), endpointPoint(to, nodes)) * zoom >= 5) addEdge(makeEdge(from, to, '', 'arc'))
+    } else if (drag.type === 'endpoint') {
+      const edge = reposition(drag, p)
+      if (edge && distance(point, drag.start) >= 3 && distance(endpointPoint(edge.from, nodes), endpointPoint(edge.to, nodes)) * zoom >= 5) {
+        updateEdge(edge)
+      }
+    } else if (drag.type === 'bend') {
+      if (preview && selectedEdge) updateEdge({ bend: selectedEdge.bend })
+    } else if (drag.type === 'draw') add(preview?.nodes.at(-1) ?? drag.node)
     else if (drag.type === 'connect') {
       const target = nodeAt(p, drag.from.node)
       if (drag.endpoint) {
@@ -479,13 +591,13 @@ export function Canvas(props: Props) {
         if (key === 'z') history(!e.shiftKey)
         if (key === 'y') history(false)
         if (key === 's') props.save()
-        if (key === 'a') { setTool('select'); select({ nodes: graph.nodes.map(n => n.id) }) }
-        if ((key === 'c' || key === 'x') && first) {
-          clipboard.current = copySelection(graph, selection.nodes, origin)
+        if (key === 'a') { setTool('select'); select(selectAll(graph)) }
+        if ((key === 'c' || key === 'x') && count) {
+          clipboard.current = selectedDiagram(graph, selection)
           if (key === 'x') remove()
         }
         if (key === 'v' && clipboard.current) paste(clipboard.current)
-        if (key === 'd') paste(graph, selection.nodes)
+        if (key === 'd') paste()
         if (!['=', '+', '-', '0'].includes(key)) return
       }
       if (e.code === 'Space' && !(e.target instanceof HTMLButtonElement && e.target.matches(':focus-visible'))) {
@@ -496,14 +608,14 @@ export function Canvas(props: Props) {
       if (key === 'enter' && (first || selectedEdge) && !(e.target instanceof HTMLButtonElement)) {
         e.preventDefault(); beginEdit(first ?? selectedEdge!)
       }
-      if (first && key.startsWith('arrow')) {
+      if (movable && key.startsWith('arrow')) {
         e.preventDefault()
         const step = e.shiftKey ? 10 : 1
         const x = key === 'arrowleft' ? -step : key === 'arrowright' ? step : 0
         const y = key === 'arrowup' ? -step : key === 'arrowdown' ? step : 0
-        change(moveNodes(graph, selection.nodes, { x, y }))
+        change(moveSelection(graph, selection, { x, y }))
       }
-      const keys: Record<string, Tool> = { v: 'select', h: 'hand', l: 'connect', r: 'rect', t: 'text', n: 'note' }
+      const keys: Record<string, Tool> = { v: 'select', h: 'hand', l: 'connect', a: 'arc', r: 'rect', t: 'text', n: 'note' }
       if (keys[key]) setTool(keys[key])
       if (key === 'f') fitAll()
       if (key === '0') zoomAt(1)
@@ -529,10 +641,20 @@ export function Canvas(props: Props) {
   const target = startNode && nodeAt(cursor, startNode.id)
   const wire = startNode && startPort ? anchor(startNode, startPort.side ?? facing(startNode, target ?? cursor)) : undefined
   const wireTip = target && startNode ? anchor(target, destination(target, cursor, startNode)) : cursor
-  const box = bounds(selectedNodes)
+  const arc = drag?.type === 'arc' && arcEnds(drag, cursor)
+  const arcPath = arc && arcGeometry(endpointPoint(arc.from, nodes), endpointPoint(arc.to, nodes)).path
+  const blank = !graph.nodes.length && !graph.edges.length
+  const arcLabelHeight = selectedEdge?.route === 'arc' && selectedEdge.label ? edgeTextLayout(selectedEdge.label).height : 0
+  const bendOffset = arcLabelHeight ? arcLabelHeight / 2 + 10 / zoom : 0
+  const box = count > 1 && selectedEdges.length ? diagramBounds(selectedDiagram(displayed, selection)) : bounds(selectedNodes)
   const above = screen(edgePosition ?? { x: box.x + box.width / 2, y: box.y }, view)
   const below = screen(edgePosition ?? { x: box.x + box.width / 2, y: box.y + box.height }, view)
-  const toolsWidth = Math.min(size.width - 12, selectedEdge ? 359 : selection.nodes.length > 1 ? 336 : 278)
+  if (selectedEdge?.route === 'arc' && edgeSource && edgeTarget) {
+    const { extrema } = arcGeometry(edgeSource, edgeTarget, selectedEdge.bend)
+    above.y = Math.min(above.y - arcLabelHeight * zoom / 2, ...extrema.map(p => screen(p, view).y))
+    below.y = Math.max(below.y + bendOffset * zoom, ...extrema.map(p => screen(p, view).y))
+  }
+  const toolsWidth = Math.min(size.width - 12, selectedEdge ? 392 : selection.nodes.length > 1 ? 336 : 278)
   const toolPoint = {
     x: clamp(above.x, toolsWidth / 2 + 6, size.width - toolsWidth / 2 - 6),
     y: clamp(above.y > 150 ? above.y - 68 : below.y + 20, 75, size.height - 54),
@@ -560,13 +682,21 @@ export function Canvas(props: Props) {
         {guides.x !== undefined && <path className="guide" d={'M' + guides.x + ' ' + (-view.y / zoom) + 'v' + size.height / zoom} />}
         {guides.y !== undefined && <path className="guide" d={'M' + (-view.x / zoom) + ' ' + guides.y + 'h' + size.width / zoom} />}
         {wire && <path className="wire" d={'M' + wire.x + ' ' + wire.y + ' L' + wireTip.x + ' ' + wireTip.y} />}
-        {!pan && !edit && (tool === 'select' || tool === 'connect') && displayed.nodes.map(n => {
+        {arcPath && <path className="wire" d={arcPath} />}
+        {!pan && !edit && (tool === 'select' || tool === 'connect' || tool === 'arc') && displayed.nodes.map(n => {
           const selected = selection.nodes.includes(n.id)
           if (!selected && n.id !== hover && n.id !== startNode?.id && tool !== 'connect') return null
-          return <Handles key={n.id} node={n} selected={selected} zoom={zoom} connecting={!!wire} />
+          return <Handles key={n.id} node={n} selected={selected} zoom={zoom} connecting={!!wire || !!arc} />
         })}
+        {selectedEdge?.route === 'arc' && edgePosition && !pan && !edit && !wire &&
+          <g data-bend="" transform={'translate(' + edgePosition.x + ' ' + (edgePosition.y + bendOffset) + ') scale(' + 1 / zoom + ')'}
+            style={{ cursor: 'grab' }}>
+            <title>拖动调整弧度</title>
+            <circle r={10} fill="transparent" />
+            <path d="M0 -6L6 0L0 6L-6 0Z" fill="#3463f4" stroke="white" strokeWidth={1.5} />
+          </g>}
         {selectedEdge && edgeSource && edgeTarget && !wire && !pan && !edit && (['from', 'to'] as const).map(endpoint => {
-          const point = anchor(endpoint === 'from' ? edgeSource : edgeTarget, selectedEdge[endpoint].side)
+          const point = endpoint === 'from' ? edgeSource : edgeTarget
           return <g key={endpoint} data-endpoint={endpoint} className="port" fill="white" stroke="#3463f4"
             transform={'translate(' + point.x + ' ' + point.y + ') scale(' + 1 / Math.max(zoom, 0.5) + ')'}>
             <title>拖动更换连接点</title>
@@ -589,18 +719,19 @@ export function Canvas(props: Props) {
       }} />}
     <Toolbar {...props} setTool={next => { setPending(undefined); setTool(next) }} hasNodes={graph.nodes.length > 0}
       undo={() => history(true)} redo={() => history(false)} layout={layout} />
-    {!drag && !edit && !pending && !pan && (first || selectedEdge) && <ContextTools key={selectedEdge?.id ?? selection.nodes.join('-')}
-      position={toolPoint} node={first} edge={selectedEdge} multiple={selectedNodes.length > 1}
-      paint={color => selectedEdge ? updateEdge({ color }) : updateNode({ color })}
+    {!drag && !edit && !pending && !pan && count > 0 && <ContextTools key={[...selection.nodes, ...selection.edges].join('-')}
+      position={toolPoint} node={first} edge={selectedEdge} multiple={count > 1} canAlign={selectedNodes.length > 1}
+      color={first?.color ?? selectedEdges[0].color} paint={paint}
       edit={() => beginEdit(first ?? selectedEdge!)} updateNode={updateNode} updateEdge={updateEdge}
-      duplicate={() => paste(graph, selection.nodes)} remove={remove} align={align} />}
+      duplicate={() => paste()} remove={remove} align={align} />}
     <ZoomBar zoom={zoom} zoomTo={zoomAt} fitAll={() => fitAll()} menu={menu} toggle={toggle} grid={grid} toggleGrid={() => setGrid(!grid)} />
-    {graph.nodes.length > 0 && <MiniMap size={size} view={view} nodes={displayed.nodes} navigate={p => {
+    {!blank && <MiniMap size={size} view={view} graph={displayed} navigate={p => {
       fitOnResize.current = false
       setView({ zoom, x: size.width / 2 - p.x * zoom, y: size.height / 2 - p.y * zoom })
     }} />}
     <IconButton icon={CircleHelp} className="canvas-help float" label="快捷键与帮助" action={props.help} />
     {pending && <div className="hint">点击目标节点完成连线 · Esc 取消</div>}
-    {!graph.nodes.length && tool === 'select' && !preview && <div className="empty-canvas">从图形库拖入节点，或选择上方工具开始绘制</div>}
+    {tool === 'arc' && !pan && <div className="hint">拖动绘制弧线，松开后拖动菱形调整弧度</div>}
+    {blank && tool === 'select' && !preview && <div className="empty-canvas">从图形库拖入节点，或选择上方工具开始绘制</div>}
   </main>
 }

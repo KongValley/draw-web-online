@@ -1,4 +1,4 @@
-import { colors, library, sides, templates, uid, type FlowEdge, type FlowNode, type Sheet } from './model'
+import { colors, library, sides, templates, uid, type Endpoint, type FlowEdge, type FlowNode, type Sheet } from './model'
 
 export const storageKey = 'flowkit.workspace.v1'
 export type Workspace = { active: string; sheets: Sheet[] }
@@ -25,14 +25,22 @@ export function readSheet(value: unknown): Sheet {
     return { id, type, x, y, width, height, fontSize, label, color, bold }
   })
   const nodeIds = new Set(ids)
+  function readEndpoint(end: Endpoint): Endpoint {
+    check(end && typeof end === 'object')
+    if ('node' in end) {
+      check(nodeIds.has(end.node) && sides.includes(end.side))
+      return { node: end.node, side: end.side }
+    }
+    check(Number.isFinite(end.x) && Number.isFinite(end.y))
+    return { x: end.x, y: end.y }
+  }
   const edges = sheet.edges.map((e): FlowEdge => {
-    check(e && e.from && e.to && nodeIds.has(e.from.node) && nodeIds.has(e.to.node))
-    check(sides.includes(e.from.side) && sides.includes(e.to.side))
-    check(typeof e.label === 'string' && typeof e.arrow === 'boolean' && typeof e.dashed === 'boolean')
-    check(['line', 'curve', 'elbow'].includes(e.route) && Object.hasOwn(colors, e.color))
+    check(e && typeof e.label === 'string' && typeof e.arrow === 'boolean' && typeof e.dashed === 'boolean')
+    check(['line', 'curve', 'elbow', 'arc'].includes(e.route) && Object.hasOwn(colors, e.color))
+    check(e.bend === undefined || (Number.isFinite(e.bend) && Math.abs(e.bend) <= 2))
     checkId(e.id)
-    const { id, from, to, label, color, arrow, dashed, route } = e
-    return { id, from, to, label, color, arrow, dashed, route }
+    const { id, from, to, label, color, arrow, dashed, route, bend } = e
+    return { id, from: readEndpoint(from), to: readEndpoint(to), label, color, arrow, dashed, route, bend }
   })
   return { id: uid(), name: sheet.name.trim() || '未命名流程图', nodes, edges }
 }
